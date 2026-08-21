@@ -4,7 +4,7 @@ from pathlib import Path
 from types import FrameType
 from loguru import logger
 
-from configs.v1.logging import LoggerConfig
+from configs.v1.log import LoggerConfig
 
 
 
@@ -27,7 +27,7 @@ def configure_logging(config: LoggerConfig) -> None:
     logger.remove()
     logger.add(
         sys.stdout,
-        level=config.log_level,
+        level=config.level,
         colorize=True,
         enqueue=True,
         filter=lambda record: not record["extra"].get("file_only", False),
@@ -37,8 +37,8 @@ def configure_logging(config: LoggerConfig) -> None:
             "<cyan>{line}</cyan> | <level>{level}</level>: <level>{message}</level>"
         ),
     )
-    if config.log_file_output:
-        log_path = Path(config.log_root) / f"fmllm.log"
+    if config.file_output:
+        log_path = Path(config.root) / f"fmllm.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         logger.add(
             log_path,
@@ -46,7 +46,7 @@ def configure_logging(config: LoggerConfig) -> None:
                 "{time:YYYYMMDD HH:mm:ss} - {process.name} | {thread.name} | "
                 "{module}.{function}:{line} - {level} - {message}"
             ),
-            encoding=config.log_file_encoding,
+            encoding=config.file_encoding,
             retention="12 week",
             rotation="1 week",
             compression="zip",
@@ -59,12 +59,12 @@ def configure_logging(config: LoggerConfig) -> None:
 def intercept_std_logging(config: LoggerConfig) -> None:
     configure_logging(config)
     handler = InterceptHandler()
-    logging.basicConfig(handlers=[handler], level=config.log_level, force=True)
+    logging.basicConfig(handlers=[handler], level=config.level, force=True)
     logger_names = ["uvicorn.asgi", "uvicorn.access", "uvicorn"]
     for logger_name in logger_names:
         std_logger = logging.getLogger(logger_name)
         std_logger.handlers = [handler]
-        std_logger.setLevel(config.log_level)
+        std_logger.setLevel(config.level)
 
 
 def log_info(message: str, file_only: bool = False):
@@ -79,3 +79,11 @@ def log_debug(message: str, file_only: bool = False):
         logger.opt(depth=1).bind(file_only=True).debug(message)
     else:
         logger.opt(depth=1).debug(message)
+
+
+def log_warning(message: str, file_only: bool = False):
+    if file_only:
+        logger.opt(depth=1).bind(file_only=True).warning(message)
+    else:
+        logger.opt(depth=1).warning(message)
+

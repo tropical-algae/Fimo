@@ -10,8 +10,10 @@ from torch.nn import Module
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim import Optimizer
 
+from configs.v1.base import Setting
 from core.v1.distributed import barrier, is_main_process
 from core.v1.scheduler import WarmupCosineScheduler
+from utils.logging import log_warning
 
 
 def get_latest_checkpoint(checkpoint_root: str | Path) -> Path | None:
@@ -22,10 +24,11 @@ def get_latest_checkpoint(checkpoint_root: str | Path) -> Path | None:
     return None
 
 
-def get_checkpoint_path(checkpoint_root: str | Path) -> Path:
-    checkpoint_root = Path(checkpoint_root)
-    folder_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    return checkpoint_root / folder_name
+def get_project_version(
+    project_version: str
+) -> Path:
+    local_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    return f"{project_version}_{local_time}"
 
 
 def unwrap_model(model) -> Module:
@@ -57,17 +60,17 @@ def set_rng_state(state):
 
 
 def save_checkpoint(
+    config: Setting,
     checkpoint_root: str | Path,
     model: Module,
     optimizer: Optimizer,
     scheduler: WarmupCosineScheduler,
-    train_config,
     step: int,
     tokens_seen,
     epoch: int,
     batch_in_epoch,
     rank: int,
-):
+) -> None:
     checkpoint_dir = Path(checkpoint_root) / f"step_{step:08d}"
 
     if is_main_process():
@@ -77,7 +80,7 @@ def save_checkpoint(
             "model": unwrap_model(model).state_dict(),
             "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict(),
-            "train_config": asdict(train_config),
+            "config": config.model_dump_json(),
             "step": step,
             "tokens_seen": tokens_seen,
             "epoch": epoch,
@@ -97,24 +100,17 @@ def save_checkpoint(
 
 def load_checkpoint(
     checkpoint_dir: str | Path,
-    model: Module,
-    optimizer: Optimizer,
-    scheduler: WarmupCosineScheduler,
     rank: int,
-):
+) -> dict:
     checkpoint_path = get_latest_checkpoint(checkpoint_dir)
     if checkpoint_path is None:
         raise RuntimeError(f"Can't resum training for checkpoint {checkpoint_dir}")
 
-    state = torch.load(
+    state: dict = torch.load(
         checkpoint_path / "training_state.pt",
         map_location="cpu",
         weights_only=False,
     )
-    unwrap_model(model).load_state_dict(state["model"])
-
-    optimizer.load_state_dict(state["optimizer"])
-    scheduler.load_state_dict(state["scheduler"])
 
     rng_state = torch.load(
         checkpoint_path / f"rng_rank_{rank}.pt",
@@ -123,9 +119,19 @@ def load_checkpoint(
     )
     set_rng_state(rng_state)
 
-    return {
-        "step": state["step"],
-        "tokens_seen": state["tokens_seen"],
-        "epoch": state["epoch"],
-        "batch_in_epoch": state["batch_in_epoch"],
-    }
+    return state
+
+
+def load_training_state(
+    state: dict,
+    model: Module,
+    optimizer: Optimizer,
+    scheduler: WarmupCosineScheduler,
+):
+    try:
+        unwrap_model(model).load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+    except Exception as err:
+        log_warning(f"Failed to resume state: {err}")
+        raise
